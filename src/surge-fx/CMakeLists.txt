@@ -65,6 +65,7 @@ target_sources(${PROJECT_NAME} PRIVATE
   )
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/presetrelay)
+target_compile_definitions(${PROJECT_NAME} PUBLIC PRESETRELAY_JUCE_HOOK=1)
 foreach(_sdk modules/juce_audio_processors_headless/format_types/VST3_SDK modules/juce_audio_processors/format_types/VST3_SDK)
   if(EXISTS ${SURGE_JUCE_PATH}/${_sdk}/pluginterfaces/base/funknown.h)
     target_include_directories(${PROJECT_NAME} PRIVATE ${SURGE_JUCE_PATH}/${_sdk})

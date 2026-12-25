@@ -68,8 +68,8 @@ class SurgefxAudioProcessor : public juce::AudioProcessor,
     std::string handleRequest(const std::string &requestJson) override;
     // The Audio Unit state marker (PresetRelay spec E.4): called from the host's state-save path, so it never blocks or throws.
     std::string stateMarkerJson() override;
-    // The loaded catalog sound's name for the Audio Unit's current preset (spec E.5); the program list is untouched.
-    std::string currentSoundName() override;
+    // The loaded catalog preset's name for the Audio Unit's current preset (spec E.5); the program list is untouched.
+    std::string currentPresetName() override;
     int32_t queryIEditController(const Steinberg::TUID iid, void **obj) override;
     void initPresetRelay();   // builds the handler (and the VST3 slot) at the end of the constructor
     void detachPresetRelay(); // first thing in the destructor
@@ -165,7 +165,7 @@ class SurgefxAudioProcessor : public juce::AudioProcessor,
     // The name of the preset the current settings came from, empty if there is none
     void setCurrentPresetName(const std::string &name)
     {
-        currentPresetName = name;
+        loadedPresetName = name;
         fxTypeChangedByHost = false;
         if (presetNameHook)
             presetNameHook(name, true);
@@ -179,7 +179,7 @@ class SurgefxAudioProcessor : public juce::AudioProcessor,
     // Once the host has changed the effect type, the settings no longer come from that preset
     std::string getCurrentPresetName() const
     {
-        return fxTypeChangedByHost ? std::string() : currentPresetName;
+        return fxTypeChangedByHost ? std::string() : loadedPresetName;
     }
 
     std::string consumePendingPresetName()
@@ -594,7 +594,7 @@ class SurgefxAudioProcessor : public juce::AudioProcessor,
     bool oscStartIn = false;
     int oscPortIn = 53290;
 
-    std::string currentPresetName;
+    std::string loadedPresetName;
     std::string pendingPresetName;
 
     // Set on the audio thread, where the name itself can't be touched

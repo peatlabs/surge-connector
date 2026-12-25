@@ -1,7 +1,7 @@
-> **Experimental fork.** This branch adds an optional PresetRelay connector (a way for the plugin to share its sound catalog with host apps). It is work in progress; the spec link is coming. Not an official release.
+> **Experimental fork.** This branch adds an optional PresetRelay connector (a way for the plugin to share its preset catalog with host apps). It is work in progress; the spec is at https://github.com/peatlabs/PresetRelay. The project page is https://peatlabs.dev/presetrelay/. Not an official release.
 
 ## PresetRelay connector in this fork
-This fork adds an optional handler for [PresetRelay](https://github.com/brianpeat/PresetRelay), so a host app can list Surge's patches (XT) and
+This fork adds an optional handler for [PresetRelay](https://github.com/peatlabs/PresetRelay), so a host app can list Surge's patches (XT) and
 effect presets (XT Effects), load one by id, and read which one is loaded. It runs on the host's request threads, off the audio path except one short, non-blocking hook when a patch finishes loading, and without a
 PresetRelay host the plugin behaves as before. Details, build steps and the Audio Unit state marker: [BUILDING-PRESETRELAY.md](BUILDING-PRESETRELAY.md).
 
@@ -9,7 +9,7 @@ Added:
 - `presetrelay/`: the PresetRelay reference headers (copied unchanged), `SurgeRelayShared.h` (fork helpers: main-thread hop, liveness, worker) and the two discovery files.
 - `src/surge-xt/SurgeBridge.cpp`, `SurgeBridgeVST3.cpp`, `SurgeBridgeCLAP.cpp`: the Surge XT handler and its VST3 and CLAP doorways.
 - `src/surge-fx/SurgeFXBridge.cpp`, `SurgeFXBridgeVST3.cpp`: the same for Surge XT Effects.
-- `patches/juce-au-presetrelay-hook.patch` (Audio Unit property, state marker and current sound name, applied to `libs/JUCE`) and `patches/clap-juce-extensions-extension-hook.patch`.
+- `patches/juce-au-presetrelay-hook.patch` (Audio Unit property, state marker and current preset name, applied to `libs/JUCE`) and `patches/clap-juce-extensions-extension-hook.patch`.
 
 Surge's own files touched, each by a small hook:
 - `src/surge-xt/SurgeSynthProcessor.h/.cpp`, `src/surge-fx/SurgeFXProcessor.h/.cpp`: implement the handler, build it at the end of the constructor, retire it first in the destructor.

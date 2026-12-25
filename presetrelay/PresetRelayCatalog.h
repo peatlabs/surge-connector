@@ -1,33 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // PresetRelay catalog helper for C++ (spec v0.2 draft). Header only, C++17, depends only on PresetRelay.h.
 //
-// The one-file way in: give a Catalog your sounds and a few callbacks and it answers hello, list, get, collections, collection, load, current,
-// entitled, referenceState and events, including paging, limits, the load throttle, unsaved-edit protection, async loads and event bookkeeping.
-// You never parse or write the protocol. It needs no JSON library: you hand it each sound as one JSON object string (build it with whatever you
-// already use, or by hand with presetrelay::jsonEscape). Records that are not valid UTF-8 JSON objects with a string "id" (1 to 512 bytes, no NUL)
+// The one-file way in: give a Catalog your presets and a few callbacks and it answers hello, list, get, collections,
+// collection, load, current, entitled, referenceState and events, including paging, limits, the load throttle,
+// unsaved-edit protection, async loads and event bookkeeping. You never parse or write the protocol. It needs no JSON
+// library: you hand it each preset as one JSON object string (build it with whatever you already use, or by hand with
+// presetrelay::jsonEscape). Records that are not valid UTF-8 JSON objects with a string "id" (1 to 512 bytes, no NUL)
 // and a string "name" are dropped, and so are duplicate ids and records over 1 MiB.
 //
 //     presetrelay::Catalog catalog("My Synth", "com.me.mysynth", presetrelay::Access::audition);   // ONE per process
-//     catalog.records  = [] { return cachedRecordJson; };                    // std::vector<std::string>, each {"id":"...","name":"...",...}
+//     // each {"id":"...","name":"...",...}:
+//     catalog.records  = [] { return cachedRecordJson; };   // std::vector<std::string>
 //     catalog.revision = [] { return presetrelay::revisionOf({"v1", "<file stamps>"}); };   // optional, see below
-//     catalog.isReady  = [] { return catalogBuilt.load(); };                // false while building: every op but hello and events answers busy
-//     catalog.load     = [](const std::string& id) { return mySynth.select(id) ? presetrelay::LoadOutcome::ok() : presetrelay::LoadOutcome::notFound(); };
-//     catalog.current  = [] { return presetrelay::CurrentSound{mySynth.currentId(), mySynth.hasUnsavedEdits()}; };
-//     // then hand `&catalog` to your doorway (AU property hook, VST3 doorway, CLAP extension, C API) as the presetrelay::Handler.
+//     // false while building: every op but hello and events answers busy:
+//     catalog.isReady  = [] { return catalogBuilt.load(); };
+//     catalog.load     = [](const std::string& id) {
+//         return mySynth.select(id) ? presetrelay::LoadOutcome::ok() : presetrelay::LoadOutcome::notFound();
+//     };
+//     catalog.current  = [] { return presetrelay::CurrentPreset{mySynth.currentId(), mySynth.hasUnsavedEdits()}; };
+//     // then hand `&catalog` to your doorway (AU property hook, VST3 doorway, CLAP extension, C API) as the
+//     // presetrelay::Handler.
 //
-// Threading contract. handleRequest may be called from any thread except the audio thread, several at a time, and never throws. The callbacks
-// and the plain data members (kind, version, idStability, policyJson, packsJson, timeoutMs, supportsAsyncLoad, pageMax, and every std::function)
-// are read as a copy taken when each request starts: assign them before you hand the catalog to a doorway, or later through reconfigure(), which
-// is safe while requests run. setAccess, setEnabled and `events` are always safe. Loads run one at a time; `current` and `referenceState` go
-// through the same hop as `load`, so a callback never runs concurrently with another one of those three. If sound changes must happen on your
-// UI/message thread, set `runLoad` to a function that runs the given job there and waits for it, returning LoadOutcome::busy() when the thread
-// does not answer within timeoutMs (hopWithTimeout below does this). Call shutdown() in your plugin's destructor, before the state your callbacks
-// use is destroyed: it rejects new requests, drops queued async loads and waits a bounded time for one that is running.
+// Threading contract. handleRequest may be called from any thread except the audio thread, several at a time, and never
+// throws. The callbacks and the plain data members (kind, version, idStability, policyJson, packsJson, timeoutMs,
+// supportsAsyncLoad, pageMax, and every std::function) are read as a copy taken when each request starts: assign them
+// before you hand the catalog to a doorway, or later through reconfigure(), which is safe while requests run.
+// setAccess, setEnabled and `events` are always safe. Loads run one at a time; `current` and `referenceState` go
+// through the same hop as `load`, so a callback never runs concurrently with another one of those three. If preset
+// changes must happen on your UI/message thread, set `runLoad` to a function that runs the given job there and waits
+// for it, returning LoadOutcome::busy() when the thread does not answer within timeoutMs (hopWithTimeout below does
+// this). Call shutdown() in your plugin's destructor, before the state your callbacks use is destroyed: it rejects new
+// requests, drops queued async loads and waits a bounded time for one that is running.
 //
-// Revision. `revision` names the catalog's content and MUST change whenever any record, collection or the packs change. Left unset the catalog
-// hashes the content of every record on each request, which is fine up to a few thousand records; larger catalogs should set `revision` (the
-// validated records are then cached and reused until it changes).
-#pragma once
+// Revision. `revision` names the catalog's content and MUST change whenever any record, collection or the packs change.
+// Left unset the catalog hashes the content of every record on each request, which is fine up to a few thousand
+// records; larger catalogs should set `revision` (the validated records are then cached and reused until it changes).
+#ifndef PRESETRELAY_CATALOG_H
+#define PRESETRELAY_CATALOG_H
 #include <atomic>
 #include <algorithm>
 #include <cctype>
@@ -39,6 +48,7 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,6 +61,9 @@
 #include "PresetRelay.h"
 
 namespace presetrelay {
+// The version namespace keeps two plugins built with different helper versions from sharing (and mixing up) inline
+// symbols. Change it when a class layout or signature changes.
+inline namespace v1 {
 
 // Flat scanning of top-level keys and a strict validator; not a general parser.
 namespace mini {
@@ -74,7 +87,8 @@ inline std::size_t stringEnd(const std::string& s, std::size_t i) {
     return npos;
 }
 
-// End (exclusive) of the JSON value starting at i, or npos if there is no value there or it is unterminated. A result is always past i.
+// End (exclusive) of the JSON value starting at i, or npos if there is no value there or it is unterminated. A result
+// is always past i.
 inline std::size_t valueEnd(const std::string& s, std::size_t i) {
     i = skipWs(s, i);
     if (i >= s.size()) return npos;
@@ -100,7 +114,18 @@ inline std::size_t valueEnd(const std::string& s, std::size_t i) {
     return i > start ? i : npos;
 }
 
-// One top-level member of an object string: its key (as written, without quotes) and where `"key":value` lies.
+inline bool asString(const std::string& raw, std::string& out);
+
+// The key whose quoted text spans obj[begin, end), with escapes decoded, so an escaped spelling of a key is the same
+// key.
+inline std::string keyText(const std::string& obj, std::size_t begin, std::size_t end) {
+    const std::string quoted = obj.substr(begin, end - begin);
+    std::string key;
+    if (quoted.find('\\') != std::string::npos && asString(quoted, key)) return key;
+    return quoted.substr(1, quoted.size() - 2);
+}
+
+// One top-level member of an object string: its decoded key and where `"key":value` lies.
 struct Member {
     std::string key;
     std::size_t begin = 0, end = 0;
@@ -122,7 +147,7 @@ inline bool members(const std::string& obj, std::vector<Member>& out) {
         if (keyEnd == npos) return false;
         Member m;
         m.begin = i;
-        m.key = obj.substr(i + 1, keyEnd - i - 2);
+        m.key = keyText(obj, i, keyEnd);
         i = skipWs(obj, keyEnd);
         if (i >= obj.size() || obj[i] != ':') return false;
         i = skipWs(obj, i + 1);
@@ -146,7 +171,7 @@ inline bool find(const std::string& obj, const std::string& key, std::string& ra
         if (obj[i] != '"') return false;
         const auto keyEnd = stringEnd(obj, i);
         if (keyEnd == npos) return false;
-        const std::string k = obj.substr(i + 1, keyEnd - i - 2);
+        const std::string k = keyText(obj, i, keyEnd);
         i = skipWs(obj, keyEnd);
         if (i >= obj.size() || obj[i] != ':') return false;
         i = skipWs(obj, i + 1);
@@ -210,7 +235,8 @@ inline bool asString(const std::string& raw, std::string& out) {
                 if (cp >= 0xD800 && cp < 0xDC00) {
                     // A high surrogate joins the \uDC00..DFFF that follows into one code point.
                     unsigned long lo = 0;
-                    if (i + 6 < raw.size() && raw[i + 1] == '\\' && raw[i + 2] == 'u' && hex4(raw, i + 3, lo) && lo >= 0xDC00 && lo < 0xE000) {
+                    if (i + 6 < raw.size() && raw[i + 1] == '\\' && raw[i + 2] == 'u' && hex4(raw, i + 3, lo) &&
+                            lo >= 0xDC00 && lo < 0xE000) {
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                         i += 6;
                     } else {
@@ -335,10 +361,15 @@ inline Presence readStrings(const std::string& obj, const std::string& key, std:
     return Presence::ok;
 }
 
-// Strict JSON check: well-formed UTF-8, standard grammar, nesting at most 64 deep, one value and nothing after it.
+// Strict JSON check: well-formed UTF-8, standard grammar, paired \u surrogates, numbers a double can hold, nesting at
+// most `maxDepth` deep, at most `maxNodes` values of any kind (object keys are not values), one value and nothing
+// after it.
 class Checker {
 public:
-    explicit Checker(const std::string& s) : s_(s) {}
+    explicit Checker(const std::string& s, int maxDepth = 64,
+            std::size_t maxNodes = (std::numeric_limits<std::size_t>::max)())
+        : s_(s), maxDepth_(maxDepth), maxNodes_(maxNodes) {}
+    std::size_t nodes() const { return nodes_; }
     bool run() {
         if (!validUtf8(s_)) return false;
         i_ = skipWs(s_, 0);
@@ -348,7 +379,7 @@ public:
 
 private:
     bool value(int depth) {
-        if (depth > 64 || i_ >= s_.size()) return false;
+        if (depth > maxDepth_ || i_ >= s_.size() || ++nodes_ > maxNodes_) return false;
         const char c = s_[i_];
         if (c == '{') return object(depth);
         if (c == '[') return array(depth);
@@ -369,18 +400,42 @@ private:
         while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') ++i_;
         return i_ > start;
     }
+    // Grammar, then the size: a number of 1e308 or more is refused (the host reads numbers as doubles and refuses
+    // overflow).
     bool number() {
         if (i_ < s_.size() && s_[i_] == '-') ++i_;
         if (i_ >= s_.size()) return false;
+        const std::size_t intStart = i_;
         if (s_[i_] == '0') ++i_;
         else if (!digits()) return false;
-        if (i_ < s_.size() && s_[i_] == '.') { ++i_; if (!digits()) return false; }
+        long long magnitude = 0;   // decimal digits before the point of the first non-zero digit
+        bool nonZero = false;
+        for (std::size_t k = intStart; k < i_; ++k) {
+            if (s_[k] != '0') nonZero = true;
+            if (nonZero) ++magnitude;
+        }
+        if (i_ < s_.size() && s_[i_] == '.') {
+            ++i_;
+            const std::size_t fracStart = i_;
+            if (!digits()) return false;
+            if (!nonZero) {
+                for (std::size_t k = fracStart; k < i_ && s_[k] == '0'; ++k) --magnitude;
+                for (std::size_t k = fracStart; k < i_; ++k) {
+                    if (s_[k] != '0') { nonZero = true; break; }
+                }
+            }
+        }
         if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
             ++i_;
-            if (i_ < s_.size() && (s_[i_] == '+' || s_[i_] == '-')) ++i_;
+            bool negative = false;
+            if (i_ < s_.size() && (s_[i_] == '+' || s_[i_] == '-')) negative = s_[i_++] == '-';
+            const std::size_t expStart = i_;
             if (!digits()) return false;
+            long long e = 0;
+            for (std::size_t k = expStart; k < i_ && e < 100000; ++k) e = e * 10 + (s_[k] - '0');
+            magnitude += negative ? -e : e;
         }
-        return true;
+        return !nonZero || magnitude <= 308;
     }
     bool string() {
         for (++i_; i_ < s_.size(); ++i_) {
@@ -394,7 +449,18 @@ private:
                 unsigned long cp;
                 if (!hex4(s_, i_ + 1, cp)) return false;
                 i_ += 4;
-            } else if (!(e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't')) {
+                if (cp >= 0xD800 && cp < 0xDC00) {   // a high surrogate needs its low half right behind it
+                    unsigned long lo = 0;
+                    if (i_ + 6 >= s_.size() || s_[i_ + 1] != '\\' || s_[i_ + 2] != 'u' || !hex4(s_, i_ + 3, lo) ||
+                            lo < 0xDC00 || lo >= 0xE000) {
+                        return false;
+                    }
+                    i_ += 6;
+                } else if (cp >= 0xDC00 && cp < 0xE000) {
+                    return false;
+                }
+            } else if (!(e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' ||
+                    e == 't')) {
                 return false;
             }
         }
@@ -436,15 +502,30 @@ private:
     }
 
     const std::string& s_;
+    int maxDepth_;
+    std::size_t maxNodes_;
+    std::size_t nodes_ = 0;
     std::size_t i_ = 0;
 };
 
-inline bool isJsonOf(const std::string& s, char first) {
+inline bool isJsonOf(const std::string& s, char first, int maxDepth,
+        std::size_t maxNodes = (std::numeric_limits<std::size_t>::max)(), std::size_t* nodes = nullptr) {
     const auto i = skipWs(s, 0);
-    return i < s.size() && s[i] == first && Checker(s).run();
+    if (i >= s.size() || s[i] != first) return false;
+    Checker c(s, maxDepth, maxNodes);
+    const bool ok = c.run();
+    if (nodes) *nodes = c.nodes();
+    return ok;
 }
-inline bool isJsonObject(const std::string& s) { return isJsonOf(s, '{'); }
-inline bool isJsonArray(const std::string& s) { return isJsonOf(s, '['); }
+inline bool isJsonObject(const std::string& s) { return isJsonOf(s, '{', 64); }
+inline bool isJsonArray(const std::string& s) { return isJsonOf(s, '[', 64); }
+// A record that a host will read: it sits two levels down in a `list` reply and the host refuses a reply nested 64
+// deep, so the record's own nesting limit is 61.
+// A record also holds at most 100,000 values (`kMaxRecordNodes`); `nodes` receives the count.
+constexpr std::size_t kMaxRecordNodes = 100000;
+inline bool isJsonRecord(const std::string& s, std::size_t* nodes = nullptr) {
+    return isJsonOf(s, '{', 61, kMaxRecordNodes, nodes);
+}
 
 // The object without the members for which `drop(key)` is true. `obj` must be valid JSON.
 template <class Pred>
@@ -489,12 +570,14 @@ inline std::string revisionOf(const std::vector<std::string>& parts) {
     return f.hex();
 }
 
-// Pull-model event queue. Copies share one queue, so a background job can keep posting after the Catalog that made it is gone.
+// Pull-model event queue. Copies share one queue, so a background job can keep posting after the Catalog that made it
+// is gone.
 class EventQueue {
 public:
     EventQueue() : s_(std::make_shared<State>()) {}
 
-    // `eventJson` is one JSON object, e.g. {"type":"loaded","id":"..."}; anything else, or over 64 KiB, is dropped. The queue keeps the newest 256.
+    // `eventJson` is one JSON object, e.g. {"type":"loaded","id":"..."}; anything else, or over 64 KiB, is dropped. The
+    // queue keeps the newest 256.
     void post(const std::string& eventJson) {
         if (eventJson.size() > kMaxRequestBytes || !mini::isJsonObject(eventJson)) return;
         std::lock_guard<std::mutex> g(s_->m);
@@ -506,27 +589,35 @@ public:
         }
     }
 
-    // `since` null: the first call, which returns no events and only the cursor. A cursor this queue did not issue, or one older than the newest
-    // 256 events, answers one catalogChanged event carrying `currentRevision()` so the host rereads the catalog instead of missing changes.
+    // `since` null: the first call, which returns no events and only the cursor. A cursor this queue did not issue, or
+    // one older than the newest 256 events, answers one catalogChanged event carrying `currentRevision()` so the host
+    // rereads the catalog instead of missing changes.
     std::string reply(const std::string* since, const std::function<std::string()>& currentRevision) const {
-        std::lock_guard<std::mutex> g(s_->m);
         const std::string head = "{\"ok\":true,\"events\":[";
-        if (since == nullptr) return head + "],\"next\":\"" + cursor(s_->seq) + "\"}";
-        long long from = -1;
-        if (!parse(*since, from) || from > s_->seq || from < s_->floor) {
-            return head + "{\"type\":\"catalogChanged\",\"revision\":\"" + jsonEscape(currentRevision()) + "\"}],\"next\":\"" + cursor(s_->seq) + "\"}";
+        std::string staleNext;
+        {
+            std::lock_guard<std::mutex> g(s_->m);
+            if (since == nullptr) return head + "],\"next\":\"" + cursor(s_->seq) + "\"}";
+            long long from = -1;
+            if (parse(*since, from) && from <= s_->seq && from >= s_->floor) {
+                std::string events;
+                long long last = from;
+                int n = 0;
+                for (const auto& it : s_->items) {
+                    if (it.first <= from) continue;
+                    if (n >= 100) break;
+                    if (n++) events += ",";
+                    events += it.second;
+                    last = it.first;
+                }
+                return head + events + "],\"next\":\"" + cursor(last) + "\"}";
+            }
+            staleNext = cursor(s_->seq);
         }
-        std::string events;
-        long long last = from;
-        int n = 0;
-        for (const auto& it : s_->items) {
-            if (it.first <= from) continue;
-            if (n >= 100) break;
-            if (n++) events += ",";
-            events += it.second;
-            last = it.first;
-        }
-        return head + events + "],\"next\":\"" + cursor(last) + "\"}";
+        // The revision callback is the plugin's own code: it runs with no lock held, so it may post an event itself.
+        return head + "{\"type\":\"catalogChanged\",\"revision\":\"" + jsonEscape(currentRevision()) +
+                "\"}],\"next\":\"" +
+               staleNext + "\"}";
     }
 
 private:
@@ -545,7 +636,8 @@ private:
     std::string cursor(long long n) const { return s_->epoch + "." + std::to_string(n); }
     bool parse(const std::string& c, long long& out) const {
         const auto dot = c.rfind('.');
-        if (dot == std::string::npos || c.compare(0, dot, s_->epoch) != 0 || dot + 1 >= c.size() || c.size() - dot - 1 > 18) return false;
+        if (dot == std::string::npos || c.compare(0, dot, s_->epoch) != 0 || dot + 1 >= c.size() ||
+                c.size() - dot - 1 > 18) return false;
         for (std::size_t i = dot + 1; i < c.size(); ++i) {
             if (c[i] < '0' || c[i] > '9') return false;
         }
@@ -557,7 +649,7 @@ private:
 };
 
 struct LoadOutcome {
-    enum Kind { Ok, NotFound, NotAvailable, NotEntitled, Busy, Failed, NeedsAuthorization } kind = Ok;
+    enum Kind { Ok, NotFound, NotAvailable, NotEntitled, Busy, Failed, NeedsAuthorization, Denied } kind = Ok;
     std::string message;
     static LoadOutcome ok() { return {Ok, {}}; }
     static LoadOutcome notFound() { return {NotFound, {}}; }
@@ -565,12 +657,15 @@ struct LoadOutcome {
     static LoadOutcome notEntitled() { return {NotEntitled, {}}; }
     static LoadOutcome busy() { return {Busy, {}}; }
     static LoadOutcome failed(std::string why) { return {Failed, std::move(why)}; }
+    // The plugin's own policy refuses this request (spec 6, Appendix B); `why` is a short message for the host's log.
+    static LoadOutcome denied(std::string why = {}) { return {Denied, std::move(why)}; }
     // The user owns it but the plugin must be authorized in its own window (spec 6).
     // reason: "expired" | "not_activated" | "offline" | "revoked" | "other" (or empty).
     static LoadOutcome needsAuthorization(std::string reason = {}) { return {NeedsAuthorization, std::move(reason)}; }
 };
 
-// What `referenceState` returns (spec 6, 5.2.3). `outcome` is anything but Ok when no state can be made. The base64 text is at most 8192 characters.
+// What `referenceState` returns (spec 6, 5.2.3). `outcome` is anything but Ok when no state can be made. The base64
+// text is at most 8192 characters.
 struct ReferenceState {
     LoadOutcome outcome = LoadOutcome::ok();
     std::string stateBase64;
@@ -579,7 +674,7 @@ struct ReferenceState {
 };
 
 // Empty id = unknown. rightsJson is the rights block (spec 7) of what is loaded now, or empty.
-struct CurrentSound {
+struct CurrentPreset {
     std::string id;
     bool modified = false;
     std::string rightsJson;
@@ -587,18 +682,32 @@ struct CurrentSound {
     bool modifiedKnown = true;
 };
 
-// Runs `job` on the thread that `post` schedules work on (JUCE: [](std::function<void()> f) { juce::MessageManager::callAsync(std::move(f)); }),
-// waits up to timeoutMs for it and returns its result, or LoadOutcome::busy() when it does not finish in time. The job and its result are
-// shared with the posted work, so a late job finishes harmlessly after this has returned. Use it inside Catalog::runLoad.
-inline LoadOutcome hopWithTimeout(const std::function<void(std::function<void()>)>& post, const std::function<LoadOutcome()>& job, int timeoutMs) {
+// Runs `job` on the thread that `post` schedules work on (JUCE: [](std::function<void()> f) {
+// juce::MessageManager::callAsync(std::move(f)); }), waits up to timeoutMs for it and returns its result, or
+// LoadOutcome::busy() when it does not finish in time. A job that has not started by then is cancelled and never runs;
+// one that already started is left to finish, and the Catalog counts it as a load. Use it inside Catalog::runLoad. Pass
+// `onTarget` (JUCE: [] { return juce::MessageManager::getInstance()->isThisTheMessageThread(); }) when a request can
+// arrive on that thread: the job then runs in place, since waiting for work posted to the thread you are on would only
+// time out.
+inline LoadOutcome hopWithTimeout(const std::function<void(std::function<void()>)>& post,
+        const std::function<LoadOutcome()>& job, int timeoutMs,
+                                  const std::function<bool()>& onTarget = nullptr) {
+    if (onTarget && onTarget()) {
+        try { return job(); } catch (...) { return LoadOutcome::failed("the callback threw"); }
+    }
     struct Box {
         std::mutex m;
         std::condition_variable cv;
-        bool done = false;
+        bool started = false, cancelled = false, done = false;
         LoadOutcome result = LoadOutcome::busy();
     };
     auto box = std::make_shared<Box>();
     post([box, job] {
+        {
+            std::lock_guard<std::mutex> g(box->m);
+            if (box->cancelled) return;
+            box->started = true;
+        }
         LoadOutcome r;
         try { r = job(); } catch (...) { r = LoadOutcome::failed("the callback threw"); }
         std::lock_guard<std::mutex> g(box->m);
@@ -607,7 +716,10 @@ inline LoadOutcome hopWithTimeout(const std::function<void(std::function<void()>
         box->cv.notify_all();
     });
     std::unique_lock<std::mutex> lk(box->m);
-    if (!box->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs < 1 ? 1 : timeoutMs), [&] { return box->done; })) return LoadOutcome::busy();
+    if (!box->cv.wait_for(lk, std::chrono::milliseconds(timeoutMs < 1 ? 1 : timeoutMs), [&] { return box->done; })) {
+        if (!box->started) box->cancelled = true;
+        return LoadOutcome::busy();
+    }
     return box->result;
 }
 
@@ -619,38 +731,53 @@ struct CatalogConfig {
     std::string policyJson;                           // optional JSON object, spec 3.4
     std::string packsJson;                            // optional JSON array of {id, name, rights?, policy?}, spec 7
     int timeoutMs = 10000;                            // what you promise to answer within, at most 60000
-    int pageMax = 500;                                // most records in a list/collections/collection page; a larger `limit` is clamped
+    // most records in a list/collections/collection page; a larger `limit` is clamped
+    int pageMax = 500;
     bool supportsAsyncLoad = false;                   // honour "async":true on load
-    bool stateMarker = true;                          // stateMarkerJson() builds the AU state marker (E.4); false = never
+    // stateMarkerJson() builds the AU state marker (E.4); false = never
+    bool stateMarker = true;
+    // Also write the catalog revision into the marker. Off: the revision changes on any catalog change, which would change
+    // the saved state bytes although the preset did not.
+    bool markerRevision = false;
 
     std::function<std::vector<std::string>()> records;      // each a JSON object string with "id" and "name"
-    std::function<std::string()> revision;                  // default: hash of the content of every record, collection and the packs
+    // default: hash of the content of every record, collection and the packs
+    std::function<std::string()> revision;
     std::function<bool()> isReady;                          // default: always ready
     std::function<std::vector<std::string>()> collections;  // JSON object strings {id,name,kind,presetIds:[...]}
-    std::function<LoadOutcome(const std::string& id)> load; // apply the sound; return only after it has taken effect
-    std::function<CurrentSound()> current;
-    // Plugin-wide authorization state as a JSON object, e.g. {"state":"needed","reason":"expired"} (spec 6). Reported in hello and current;
-    // while state is "needed", load answers needs_authorization without calling `load`.
+    std::function<LoadOutcome(const std::string& id)> load; // apply the preset; return only after it has taken effect
+    // Like `load`, and used instead of it when set: `reveal` is true when the host asked to show the preset in the
+    // plugin's own window (a plugin that cannot ignores it). A plugin that needs the user to act, such as signing in,
+    // brings its window forward when reveal is set.
+    std::function<LoadOutcome(const std::string& id, bool reveal)> loadReveal;
+    std::function<CurrentPreset()> current;
+    // Plugin-wide authorization state as a JSON object, e.g. {"state":"needed","reason":"expired"} (spec 6). Reported
+    // in hello and current; while state is "needed", load answers needs_authorization without calling `load`.
     std::function<std::string()> authorizationJson;
-    // item -> owned | not_owned | unknown. Items the callback leaves out, or answers with another value, are reported as unknown.
+    // item -> owned | not_owned | unknown. Items the callback leaves out, or answers with another value, are reported
+    // as unknown.
     std::function<std::map<std::string, std::string>(const std::vector<std::string>& items)> entitled;
-    // Level 2: a small state that points at the sound inside the plugin; never the program, samples or anything decrypted.
+    // Level 2: a small state that points at the preset inside the plugin; never the program, samples or anything
+    // decrypted.
     std::function<ReferenceState(const std::string& id)> referenceState;
-    // Runs the job on your UI thread and waits for it. Default: runs it on the calling thread. See hopWithTimeout.
+    // Runs the job on your UI thread and waits for it. Default: runs it on the calling thread. It must run one job at a
+    // time (a single thread does), and must not call back into the Catalog. See hopWithTimeout.
     std::function<LoadOutcome(const std::function<LoadOutcome()>& job)> runLoad;
 };
 
 class Catalog : public Handler, public CatalogConfig {
 public:
     Catalog(std::string name, std::string id, Access access = Access::catalog, int loadsPerMinute = 10)
-        : name_(std::move(name)), id_(std::move(id)), access_(access), throttle_(loadsPerMinute), shared_(std::make_shared<Shared>()) {}
+        : name_(std::move(name)), id_(std::move(id)), access_(access), throttle_(std::make_shared<Throttle>(loadsPerMinute)),
+                shared_(std::make_shared<Shared>()) {}
     ~Catalog() override { shutdown(); }
     Catalog(const Catalog&) = delete;
     Catalog& operator=(const Catalog&) = delete;
 
     EventQueue events;
 
-    // Changes settings or callbacks while requests may be running: `f` receives the CatalogConfig and runs while no request is copying it.
+    // Changes settings or callbacks while requests may be running: `f` receives the CatalogConfig and runs while no
+    // request is copying it.
     template <class F>
     void reconfigure(F&& f) {
         std::lock_guard<std::mutex> g(configMutex_);
@@ -660,12 +787,13 @@ public:
     Access access() const { return access_.load(); }
     void setAccess(Access a) { access_ = a; }
 
-    // Kill switch: while false, every request gets an `unsupported` error with no `relay` key, so a host concludes the plugin
-    // does not take part. Can be flipped at any time.
+    // Kill switch: while false, every request gets an `unsupported` error with no `relay` key, so a host concludes the
+    // plugin does not take part. Can be flipped at any time.
     void setEnabled(bool on) { enabled_ = on; }
     bool isEnabled() const { return enabled_; }
 
-    // Rejects new requests, drops queued async loads and waits up to two seconds for a running one. Safe to call more than once.
+    // Rejects new requests, drops queued async loads and waits up to two seconds for a running one. Safe to call more
+    // than once.
     void shutdown() {
         stopped_ = true;
         {
@@ -690,18 +818,20 @@ public:
     // The AU state marker (spec E.4) from `current`, or "" for none: none when the marker is off, the catalog is off,
     // stopped or not ready, `current` is not offered (access below audition, no callback) or reports no usable id,
     // idStability is `session`, the id is not in the catalog (checked only against the records already cached), a load
-    // is running, or the object would reach 1 KiB. `current`, `isReady` and `revision` run on the calling thread, never through runLoad (keep them cheap), and a
-    // load running at that moment gives no marker (try_lock, no waiting): so `current` must be safe to call from any
-    // thread, and the caller must not already be inside a load, current or referenceState callback. `modified` is
-    // written only when `modifiedKnown`. `revision` is written only when it is 1 to 256 bytes of UTF-8: from the
-    // `revision` callback, else from the cached records, else omitted. Never throws.
+    // is running, or the object would reach 1 KiB. `current`, `isReady` and `revision` run on the calling thread, never
+    // through runLoad (keep them cheap), and a load running at that moment gives no marker (try_lock, no waiting): so
+    // `current` must be safe to call from any thread, and the caller must not already be inside a load, current or
+    // referenceState callback. `modified` is written only when `modifiedKnown`. `revision` is written only when
+    // `markerRevision` is set and it is 1 to 256 bytes of UTF-8: from the `revision` callback, else from the cached records,
+    // else omitted. Takes only short
+    // internal locks and never waits for a load. Never throws.
     std::string stateMarkerJson() override {
         try {
             if (!enabled_ || stopped_ || access_.load() < Access::audition) return {};
             const CatalogConfig cfg = configCopy();
             if (!cfg.stateMarker || !cfg.current || cfg.idStability == "session") return {};
             if (cfg.isReady && !cfg.isReady()) return {};
-            CurrentSound c;
+            CurrentPreset c;
             {
                 std::unique_lock<std::timed_mutex> lock(shared_->loadMutex, std::defer_lock);
                 if (!lock.try_lock()) return {};
@@ -714,7 +844,8 @@ public:
                 if (cache_ && !cache_->index.count(c.id)) return {};
                 if (cache_) rev = cache_->revision;
             }
-            if (cfg.revision) rev = normalizedRevision(cfg.revision());
+            if (!cfg.markerRevision) rev.clear();
+            else if (cfg.revision) rev = normalizedRevision(cfg.revision());
             std::string out = "{\"relay\":1,\"id\":\"" + jsonEscape(c.id) + "\"";
             if (c.modifiedKnown) out += std::string(",\"modified\":") + (c.modified ? "true" : "false");
             if (!rev.empty() && rev.size() <= 256 && validUtf8(rev)) out += ",\"revision\":\"" + jsonEscape(rev) + "\"";
@@ -725,20 +856,20 @@ public:
         }
     }
 
-    // The name of the catalog sound `current` reports, for the ordinary current-preset name (spec E.5), or "" for none.
-    // Same locking rules as stateMarkerJson: `current` and `isReady` run on the calling thread, never through
+    // The name of the catalog preset `current` reports, for the ordinary current-preset name (spec E.5), or "" for
+    // none. Same locking rules as stateMarkerJson: `current` and `isReady` run on the calling thread, never through
     // runLoad, a running load gives "" at once (try_lock), and it never throws. Empty too when the catalog is off,
     // stopped or not ready, `current` is not offered, it reports no id, or the id is not in the cached catalog (the
-    // name comes from the cached record only; this never builds the catalog). A name is not an id, so idStability
-    // does not matter. The text is valid UTF-8 (bad bytes become U+FFFD), control characters become spaces, ends are
+    // name comes from the cached record only; this never builds the catalog). A name is not an id, so idStability does
+    // not matter. The text is valid UTF-8 (bad bytes become U+FFFD), control characters become spaces, ends are
     // trimmed, and it is cut to 128 bytes on a code point boundary.
-    std::string currentSoundName() override {
+    std::string currentPresetName() override {
         try {
             if (!enabled_ || stopped_) return {};
             const CatalogConfig cfg = configCopy();
             if (!cfg.current) return {};
             if (cfg.isReady && !cfg.isReady()) return {};
-            CurrentSound c;
+            CurrentPreset c;
             {
                 std::unique_lock<std::timed_mutex> lock(shared_->loadMutex, std::defer_lock);
                 if (!lock.try_lock()) return {};
@@ -781,6 +912,7 @@ private:
     struct Snapshot {
         std::string revision;
         std::vector<Item> items;
+        std::vector<std::size_t> nodes;   // values in each record, for the page cap
         std::unordered_map<std::string, std::size_t> index;
     };
 
@@ -801,6 +933,8 @@ private:
 
     static constexpr std::size_t kMaxIdBytes = 512;
     static constexpr std::size_t kMaxRecordBytes = 1024 * 1024;
+    static constexpr std::size_t kPageByteBudget = 8 * 1024 * 1024;
+    static constexpr std::size_t kMaxPageNodes = 1000000;
     static constexpr std::size_t kMaxStateChars = 8192;
     static constexpr std::size_t kMaxAsyncLoads = 16;
     static constexpr std::size_t kMaxEntitledItems = 2000;
@@ -820,32 +954,82 @@ private:
         return 0;
     }
 
-    static bool goodId(const std::string& id) { return !id.empty() && id.size() <= kMaxIdBytes && id.find('\0') == std::string::npos; }
+    // The host's id rule (spec 5.2): 1 to 512 bytes of well-formed UTF-8 with no control character (C0, DEL, C1, so no
+    // NUL), no line or paragraph separator, no bidirectional control and no invisible character. A host refuses such
+    // an id, so a record that carries one would only ever be dropped there.
+    static bool goodId(const std::string& id) {
+        if (id.empty() || id.size() > kMaxIdBytes) return false;
+        for (std::size_t i = 0; i < id.size();) {
+            const std::size_t n = utf8SequenceLength(id, i);
+            if (n == 0) return false;
+            std::uint32_t cp = static_cast<unsigned char>(id[i]);
+            if (n > 1) {
+                cp &= 0xFFu >> (n + 1);
+                for (std::size_t k = 1; k < n; ++k) cp = (cp << 6) | (static_cast<unsigned char>(id[i + k]) & 0x3Fu);
+            }
+            i += n;
+            if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp == 0x2028 || cp == 0x2029 || invisibleChar(cp))
+                return false;
+        }
+        return true;
+    }
+
+    // Characters with no visible form: every format character (category Cf) except U+200C and U+200D, the Hangul
+    // fillers, the braille blank, the combining grapheme joiner, the Mongolian variation selectors and the object
+    // replacement character. The same set as the host's (host/guide/HOSTING.md).
+    static bool invisibleChar(std::uint32_t cp) {
+        if (cp == 0x200C || cp == 0x200D) return false;
+        static const std::uint32_t kRanges[][2] = {
+            {0xAD, 0xAD}, {0x34F, 0x34F}, {0x600, 0x605}, {0x61C, 0x61C}, {0x6DD, 0x6DD}, {0x70F, 0x70F},
+            {0x890, 0x891}, {0x8E2, 0x8E2}, {0x115F, 0x1160}, {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E},
+            {0x2060, 0x2064}, {0x2066, 0x206F}, {0x2800, 0x2800}, {0x3164, 0x3164}, {0xFEFF, 0xFEFF},
+            {0xFFA0, 0xFFA0}, {0xFFF9, 0xFFFC}, {0x110BD, 0x110BD}, {0x110CD, 0x110CD}, {0x13430, 0x1343F},
+            {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0001, 0xE0001}, {0xE0020, 0xE007F},
+        };
+        for (const auto& r : kRanges)
+            if (cp >= r[0] && cp <= r[1]) return true;
+        return false;
+    }
+
+    // Parsers disagree on which copy of a repeated key counts, so a request with one is refused rather than guessed at.
+    static bool hasRepeatedKey(const std::string& req) {
+        std::vector<mini::Member> ms;
+        if (!mini::members(req, ms)) return false;
+        std::set<std::string> seen;
+        for (const auto& m : ms)
+            if (!seen.insert(m.key).second) return true;
+        return false;
+    }
 
     static std::string clip(const std::string& s) { return s.size() > 64 ? s.substr(0, 64) : s; }
 
-    static int waitMs(const CatalogConfig& cfg) { return std::max(1, std::min(cfg.timeoutMs, 60000)); }
+    static int waitMs(const CatalogConfig& cfg) { return (std::max)(1, (std::min)(cfg.timeoutMs, 60000)); }
 
     std::string dispatch(const std::string& req) {
         if (!enabled_ || stopped_) return errorReply("unsupported", "the PresetRelay is switched off in this plugin");
         if (req.size() > kMaxRequestBytes) return errorReply("bad_request", "the request is larger than 64 KiB");
         if (!mini::isJsonObject(req)) return errorReply("bad_request", "the request is not a JSON object");
+        if (hasRepeatedKey(req)) return errorReply("bad_request", "the request repeats a key");
         std::string op;
-        if (mini::readText(req, "op", op) != mini::Presence::ok) return errorReply("bad_request", "request needs a string \"op\"");
+        if (mini::readText(req, "op", op) != mini::Presence::ok)
+            return errorReply("bad_request", "request needs a string \"op\"");
         const int need = opLevel(op);
         if (need == 0) return errorReply("unsupported", "unknown operation " + clip(op));
-        if (static_cast<int>(access_.load()) < need) return errorReply("unsupported", op + " is not offered at this access level");
+        if (static_cast<int>(access_.load()) < need)
+            return errorReply("unsupported", op + " is not offered at this access level");
 
         const CatalogConfig cfg = configCopy();
         const bool ready = !cfg.isReady || cfg.isReady();
         if (op == "hello") return hello(cfg, ready);
         if (op == "events") return eventsReply(req, cfg, ready);
 
-        if (op == "load" && !cfg.load) return errorReply("unsupported", "this plugin does not load by id");
+        if (op == "load" && !cfg.load && !cfg.loadReveal)
+            return errorReply("unsupported", "this plugin does not load by id");
         if (op == "current" && !cfg.current) return errorReply("unsupported", "not implemented");
         if (op == "entitled" && !cfg.entitled) return errorReply("unsupported", "not implemented");
         if (op == "referenceState" && !cfg.referenceState) return errorReply("unsupported", "not implemented");
-        if ((op == "collections" || op == "collection") && !cfg.collections) return errorReply("unsupported", "this plugin has no collections");
+        if ((op == "collections" || op == "collection") && !cfg.collections)
+            return errorReply("unsupported", "this plugin has no collections");
         if (op == "params" || op == "exportState") return errorReply("unsupported", "not implemented");
         if (!ready) return errorReply("busy", "the catalog is still being built");
 
@@ -885,10 +1069,13 @@ private:
         snap->items.reserve(raw.size());
         for (auto& r : raw) {
             std::string id, name;
-            if (r.size() > kMaxRecordBytes || !mini::isJsonObject(r)) continue;
-            if (mini::readText(r, "id", id) != mini::Presence::ok || !goodId(id) || mini::readText(r, "name", name) != mini::Presence::ok) continue;
+            std::size_t nodes = 0;
+            if (r.size() > kMaxRecordBytes || !mini::isJsonRecord(r, &nodes)) continue;
+            if (mini::readText(r, "id", id) != mini::Presence::ok || !goodId(id) ||
+                    mini::readText(r, "name", name) != mini::Presence::ok) continue;
             if (!snap->index.emplace(id, snap->items.size()).second) continue;
             snap->items.emplace_back(std::move(id), std::move(r));
+            snap->nodes.push_back(nodes);
         }
         std::lock_guard<std::mutex> g(cacheMutex_);
         cache_ = snap;
@@ -951,8 +1138,9 @@ private:
         std::set<std::string> seen;
         for (const auto& c : cfg.collections()) {
             std::string id, name;
-            if (c.size() > kMaxRecordBytes || !mini::isJsonObject(c)) continue;
-            if (mini::readText(c, "id", id) != mini::Presence::ok || !goodId(id) || mini::readText(c, "name", name) != mini::Presence::ok) continue;
+            if (c.size() > kMaxRecordBytes || !mini::isJsonRecord(c)) continue;
+            if (mini::readText(c, "id", id) != mini::Presence::ok || !goodId(id) ||
+                    mini::readText(c, "name", name) != mini::Presence::ok) continue;
             if (seen.insert(id).second) out.emplace_back(std::move(id), c);
         }
         return out;
@@ -960,16 +1148,18 @@ private:
 
     // Reads `limit`; returns an error reply or an empty string.
     static std::string pageSizeOf(const std::string& req, const CatalogConfig& cfg, std::size_t& n) {
-        const long long cap = std::max(1, cfg.pageMax);
-        long long asked = std::min(kDefaultPage, cap);
+        const long long cap = (std::max)(1, cfg.pageMax);
+        long long asked = (std::min)(kDefaultPage, cap);
         const auto p = mini::readInteger(req, "limit", asked);
-        if (p == mini::Presence::bad || (p == mini::Presence::ok && asked < 1)) return errorReply("bad_request", "limit must be an integer of at least 1");
-        n = static_cast<std::size_t>(std::min(asked, cap));
+        if (p == mini::Presence::bad || (p == mini::Presence::ok && asked < 1))
+            return errorReply("bad_request", "limit must be an integer of at least 1");
+        n = static_cast<std::size_t>((std::min)(asked, cap));
         return {};
     }
 
     // Reads `cursor` ("<offset>:<revision>", issued by this plugin); returns an error reply or an empty string.
-    static std::string pageStartOf(const std::string& req, const std::string& rev, std::size_t total, std::size_t& start) {
+    static std::string pageStartOf(const std::string& req, const std::string& rev, std::size_t total,
+            std::size_t& start) {
         start = 0;
         std::string c;
         const auto p = mini::readText(req, "cursor", c);
@@ -996,21 +1186,24 @@ private:
         std::string ops = "\"hello\",\"list\",\"get\"";
         if (hasCollections) ops += ",\"collections\",\"collection\"";
         if (static_cast<int>(access_.load()) >= static_cast<int>(Access::audition)) {
-            if (cfg.load) ops += ",\"load\"";
+            if (cfg.load || cfg.loadReveal) ops += ",\"load\"";
             if (cfg.current) ops += ",\"current\"";
             if (cfg.entitled) ops += ",\"entitled\"";
             if (cfg.referenceState) ops += ",\"referenceState\"";
             ops += ",\"events\"";
         }
 
-        std::string out = "{\"ok\":true,\"relay\":1,\"plugin\":{\"name\":\"" + jsonEscape(name_) + "\",\"id\":\"" + jsonEscape(id_) +
+        std::string out = "{\"ok\":true,\"relay\":1,\"plugin\":{\"name\":\"" + jsonEscape(name_) + "\",\"id\":\"" +
+                jsonEscape(id_) +
                           "\",\"kind\":\"" + jsonEscape(cfg.kind) + "\"";
         if (!cfg.version.empty()) out += ",\"version\":\"" + jsonEscape(cfg.version) + "\"";
         out += "},\"access\":\"" + std::string(accessName(access_.load())) + "\",\"ops\":[" + ops + "]";
         out += ",\"revision\":\"" + (snap ? jsonEscape(snap->revision) : std::string("building")) + "\"";
         out += ",\"idStability\":\"" + jsonEscape(cfg.idStability) + "\"";
-        out += ",\"limits\":{\"pageMax\":" + std::to_string(std::max(1, cfg.pageMax)) + ",\"timeoutMs\":" + std::to_string(waitMs(cfg)) +
-               ",\"loadsPerMinute\":" + std::to_string(throttle_.limit()) + (cfg.supportsAsyncLoad ? ",\"loadMode\":\"async\"" : "") + "}";
+        out += ",\"limits\":{\"pageMax\":" + std::to_string((std::max)(1, cfg.pageMax)) + ",\"timeoutMs\":" +
+                std::to_string(waitMs(cfg)) +
+               ",\"loadsPerMinute\":" + std::to_string(throttle_->limit()) +
+                       (cfg.supportsAsyncLoad ? ",\"loadMode\":\"async\"" : "") + "}";
         out += snap ? ",\"counts\":{\"presets\":" + std::to_string(snap->items.size()) + "}" : ",\"building\":true";
         if (mini::isJsonObject(cfg.policyJson)) out += ",\"policy\":" + cfg.policyJson;
         if (mini::isJsonArray(cfg.packsJson)) out += ",\"packs\":" + cfg.packsJson;
@@ -1024,7 +1217,8 @@ private:
     std::string eventsReply(const std::string& req, const CatalogConfig& cfg, bool ready) {
         std::string since;
         const auto p = mini::readText(req, "since", since);
-        const std::function<std::string()> rev = [this, cfg, ready] { return ready ? snapshot(cfg)->revision : std::string("building"); };
+        const std::function<std::string()> rev =
+                [this, cfg, ready] { return ready ? snapshot(cfg)->revision : std::string("building"); };
         if (p == mini::Presence::absent) return events.reply(nullptr, rev);
         if (p == mini::Presence::bad) since = "\x01";   // not a string: no cursor this queue issued
         return events.reply(&since, rev);
@@ -1043,11 +1237,17 @@ private:
         allowed.insert("name");
 
         std::string out = "{\"ok\":true,\"presets\":[";
-        std::size_t end = start;
+        std::size_t end = start, pageNodes = 0;
         for (std::size_t i = start; i < snap->items.size() && i < start + n; ++i) {
-            const std::string rec = filtered ? mini::withoutKeys(snap->items[i].second, [&](const std::string& k) { return allowed.count(k) == 0; })
+            const std::string rec = filtered ?
+                    mini::withoutKeys(snap->items[i].second,
+                            [&](const std::string& k) { return allowed.count(k) == 0; })
                                              : snap->items[i].second;
-            if (i > start && out.size() + rec.size() > kMaxReplyBytes - 4096) break;
+            // A page stops at about 8 MiB or 1,000,000 values so a host that caps its parse finds room (a first record
+            // always fits).
+            if (i > start && (out.size() + rec.size() > kPageByteBudget || pageNodes + snap->nodes[i] > kMaxPageNodes))
+                break;
+            pageNodes += snap->nodes[i];
             if (i > start) out += ",";
             out += rec;
             end = i + 1;
@@ -1059,7 +1259,8 @@ private:
 
     std::string get(const std::string& req, const CatalogConfig& cfg) {
         std::string id;
-        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id)) return errorReply("bad_request", "get needs an id of 1 to 512 bytes");
+        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id))
+            return errorReply("bad_request", "get needs an id of 1 to 512 bytes");
         const auto snap = snapshot(cfg);
         const auto it = snap->index.find(id);
         if (it == snap->index.end()) return errorReply("not_found", "no such id");
@@ -1084,7 +1285,8 @@ private:
 
     std::string collectionReply(const std::string& req, const CatalogConfig& cfg, const std::vector<Item>& all) {
         std::string id;
-        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id)) return errorReply("bad_request", "collection needs an id of 1 to 512 bytes");
+        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id))
+            return errorReply("bad_request", "collection needs an id of 1 to 512 bytes");
         std::size_t n = 0;
         if (auto err = pageSizeOf(req, cfg, n); !err.empty()) return err;
         const auto snap = snapshot(cfg);
@@ -1093,7 +1295,8 @@ private:
             std::vector<std::string> ids;
             std::string raw;
             if (mini::find(c.second, "presetIds", raw)) mini::arrayElements(raw, ids);
-            ids.erase(std::remove_if(ids.begin(), ids.end(), [](const std::string& e) { return e.empty() || e[0] != '"'; }), ids.end());
+            ids.erase(std::remove_if(ids.begin(), ids.end(),
+                    [](const std::string& e) { return e.empty() || e[0] != '"'; }), ids.end());
             std::size_t start = 0;
             if (auto err = pageStartOf(req, snap->revision, ids.size(), start); !err.empty()) return err;
             std::string page;
@@ -1113,7 +1316,21 @@ private:
         return errorReply("not_found", "no such collection");
     }
 
-    // Runs `fn` through the load hop and the load mutex. Returns an empty string and sets `out`, or an error reply.
+    // The plugin's own code runs one callback at a time: the lock is taken by the job, on whichever thread runs it,
+    // never around the hop. A request that arrives on the plugin's UI thread while another request's job waits there
+    // therefore cannot stall it.
+    static LoadOutcome underLoadLock(const std::shared_ptr<Shared>& shared, int waitForMs,
+            const std::function<LoadOutcome()>& body) {
+        std::unique_lock<std::timed_mutex> lock(shared->loadMutex, std::defer_lock);
+        if (!lock.try_lock_for(std::chrono::milliseconds(waitForMs))) return LoadOutcome::busy();
+        {   // A job posted before shutdown() can run after the owner of the callbacks is gone.
+            std::lock_guard<std::mutex> g(shared->m);
+            if (shared->stop) return LoadOutcome::busy();
+        }
+        try { return body(); } catch (...) { return LoadOutcome::failed("the callback threw"); }
+    }
+
+    // Runs `fn` through runLoad and the load lock. Returns an empty string and sets `out`, or an error reply.
     template <class T>
     std::string hop(const CatalogConfig& cfg, std::function<T()> fn, T& out) {
         struct Box {
@@ -1121,16 +1338,14 @@ private:
             bool set = false;
         };
         auto box = std::make_shared<Box>();
-        std::unique_lock<std::timed_mutex> lock(shared_->loadMutex, std::defer_lock);
-        if (!lock.try_lock_for(std::chrono::milliseconds(waitMs(cfg)))) return errorReply("busy", "another load is in progress");
-        const std::function<LoadOutcome()> job = [fn, box]() -> LoadOutcome {
-            try {
+        const auto shared = shared_;
+        const int lockMs = waitMs(cfg);
+        const std::function<LoadOutcome()> job = [fn, box, shared, lockMs]() -> LoadOutcome {
+            return underLoadLock(shared, lockMs, [&] {
                 box->value = fn();
                 box->set = true;
                 return LoadOutcome::ok();
-            } catch (...) {
-                return LoadOutcome::failed("the callback threw");
-            }
+            });
         };
         const LoadOutcome r = cfg.runLoad ? cfg.runLoad(job) : job();
         if (r.kind != LoadOutcome::Ok) return outcomeReply(r);
@@ -1140,8 +1355,8 @@ private:
     }
 
     std::string currentReply(const CatalogConfig& cfg) {
-        CurrentSound c;
-        if (auto err = hop<CurrentSound>(cfg, cfg.current, c); !err.empty()) return err;
+        CurrentPreset c;
+        if (auto err = hop<CurrentPreset>(cfg, cfg.current, c); !err.empty()) return err;
         std::string out = "{\"ok\":true,";
         if (goodId(c.id) && validUtf8(c.id)) out += "\"id\":\"" + jsonEscape(c.id) + "\",";
         if (mini::isJsonObject(c.rightsJson)) out += "\"rights\":" + c.rightsJson + ",";
@@ -1156,20 +1371,26 @@ private:
         std::vector<std::string> packs, ids;
         const auto pp = mini::readStrings(req, "packs", packs);
         const auto pi = mini::readStrings(req, "ids", ids);
-        if (pp == mini::Presence::bad || pi == mini::Presence::bad) return errorReply("bad_request", "packs and ids must be arrays of strings");
-        if (pp == mini::Presence::absent && pi == mini::Presence::absent) return errorReply("bad_request", "entitled needs packs or ids");
-        std::vector<std::string> asked = packs;
-        asked.insert(asked.end(), ids.begin(), ids.end());
-        if (asked.size() > kMaxEntitledItems) return errorReply("bad_request", "too many items");
-        for (const auto& s : asked) {
+        if (pp == mini::Presence::bad || pi == mini::Presence::bad)
+            return errorReply("bad_request", "packs and ids must be arrays of strings");
+        if (pp == mini::Presence::absent && pi == mini::Presence::absent)
+            return errorReply("bad_request", "entitled needs packs or ids");
+        std::vector<std::string> all = packs;
+        all.insert(all.end(), ids.begin(), ids.end());
+        if (all.size() > kMaxEntitledItems) return errorReply("bad_request", "too many items");
+        for (const auto& s : all) {
             if (!goodId(s)) return errorReply("bad_request", "each item is 1 to 512 bytes with no NUL");
         }
-        const std::map<std::string, std::string> known = cfg.entitled(asked);
+        // One entry per distinct item, in the order first asked: the callback never sees a repeat.
+        std::vector<std::string> asked;
         std::set<std::string> done;
+        for (const auto& item : all) {
+            if (done.insert(item).second) asked.push_back(item);
+        }
+        const std::map<std::string, std::string> known = cfg.entitled(asked);
         std::string out = "{\"ok\":true,\"entitled\":{";
         bool first = true;
         for (const auto& item : asked) {
-            if (!done.insert(item).second) continue;
             const auto it = known.find(item);
             const std::string v = it == known.end() ? "unknown" : it->second;
             const bool good = v == "owned" || v == "not_owned" || v == "unknown";
@@ -1188,23 +1409,79 @@ private:
         if (body > 0 && s[body - 1] == '=') --body;
         for (std::size_t i = 0; i < body; ++i) {
             const char c = s[i];
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/')) return false;
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'))
+                return false;
         }
         return true;
     }
 
+    // True when the plugin refused or could not start before it touched anything: that request did not reach the load
+    // path (spec 3.2).
+    static bool refusedBeforeLoading(const LoadOutcome& r) {
+        switch (r.kind) {
+            case LoadOutcome::NotFound:
+            case LoadOutcome::NotAvailable:
+            case LoadOutcome::NotEntitled:
+            case LoadOutcome::NeedsAuthorization:
+            case LoadOutcome::Denied:
+            case LoadOutcome::Busy: return true;
+            default: return false;
+        }
+    }
+
+    // How far one load got: 0 = callback not entered, 1 = entered, 2 = given up and refunded, so a late job must not load.
+    struct LoadCall {
+        std::atomic<int> state{0};
+        std::atomic<bool> saidBusy{false};   // the callback itself answered busy
+    };
+
+    // True when the load cannot have happened. `busy` from runLoad says nothing about a callback that is still running.
+    static bool spentNothing(const LoadOutcome& r, LoadCall& call) {
+        if (!refusedBeforeLoading(r)) return false;
+        int waiting = 0;
+        return call.state.compare_exchange_strong(waiting, 2) || r.kind != LoadOutcome::Busy || call.saidBusy;
+    }
+
+    // needs_authorization, answered from the plugin-wide state before any callback touches a preset (spec 6.4 rule 8).
+    // Returns an error reply or an empty string.
+    std::string authorizationCheck(const CatalogConfig& cfg) {
+        if (!cfg.authorizationJson) return {};
+        const auto a = cfg.authorizationJson();
+        std::string state, reason;
+        if (!mini::isJsonObject(a) || !mini::getString(a, "state", state) || state != "needed") return {};
+        mini::getString(a, "reason", reason);
+        return errorReply("needs_authorization", "open the plugin to authorize it", 0, authorizationReason(reason));
+    }
+
+    // Order: bad_request, not_found, needs_authorization, rate_limited, then the callback (which answers not_available,
+    // not_entitled or denied). Allowance is spent just before the callback and given back for `busy` and for any
+    // refusal (spec 3.2).
     std::string referenceStateReply(const std::string& req, const CatalogConfig& cfg) {
         std::string id;
-        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id)) return errorReply("bad_request", "referenceState needs an id of 1 to 512 bytes");
+        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id))
+            return errorReply("bad_request", "referenceState needs an id of 1 to 512 bytes");
         if (!snapshot(cfg)->index.count(id)) return errorReply("not_found", "no such id");
+        if (auto err = authorizationCheck(cfg); !err.empty()) return err;
+        if (const int wait = throttle_->tryUse())
+            return errorReply("rate_limited", "too many loads and reference states", wait);
         ReferenceState r;
         const auto fn = cfg.referenceState;
-        if (auto err = hop<ReferenceState>(cfg, [fn, id] { return fn(id); }, r); !err.empty()) return err;
-        if (r.outcome.kind != LoadOutcome::Ok) return outcomeReply(r.outcome);
-        if (r.stateBase64.size() > kMaxStateChars) return errorReply("failed", "the reference state is larger than 8192 characters");
-        if (!isBase64(r.stateBase64) || r.stateKind.empty()) return errorReply("failed", "the plugin returned no usable reference state");
-        if (!r.requiresJson.empty() && !mini::isJsonArray(r.requiresJson)) return errorReply("failed", "the plugin returned an unusable requires list");
-        return "{\"ok\":true,\"state\":\"" + r.stateBase64 + "\",\"stateKind\":\"" + jsonEscape(r.stateKind) + "\",\"portability\":\"reference\"" +
+        if (auto err = hop<ReferenceState>(cfg, [fn, id] { return fn(id); }, r); !err.empty()) {
+            throttle_->refund();
+            return err;
+        }
+        if (r.outcome.kind != LoadOutcome::Ok) {
+            if (refusedBeforeLoading(r.outcome)) throttle_->refund();
+            return outcomeReply(r.outcome);
+        }
+        if (r.stateBase64.size() > kMaxStateChars)
+            return errorReply("failed", "the reference state is larger than 8192 characters");
+        if (!isBase64(r.stateBase64) || r.stateKind.empty())
+            return errorReply("failed", "the plugin returned no usable reference state");
+        if (!r.requiresJson.empty() && !mini::isJsonArray(r.requiresJson))
+            return errorReply("failed", "the plugin returned an unusable requires list");
+        return "{\"ok\":true,\"state\":\"" + r.stateBase64 + "\",\"stateKind\":\"" + jsonEscape(r.stateKind) +
+                "\",\"portability\":\"reference\"" +
                (r.requiresJson.empty() ? "" : ",\"requires\":" + r.requiresJson) + "}";
     }
 
@@ -1212,9 +1489,13 @@ private:
         switch (r.kind) {
             case LoadOutcome::Ok: return "{\"ok\":true}";
             case LoadOutcome::NotFound: return errorReply("not_found", "no such id");
-            case LoadOutcome::NotAvailable: return errorReply("not_available", "its content is not installed on this machine");
+            case LoadOutcome::NotAvailable: return errorReply("not_available",
+                    "its content is not installed on this machine");
             case LoadOutcome::NotEntitled: return errorReply("not_entitled", "the user does not own this pack");
-            case LoadOutcome::NeedsAuthorization: return errorReply("needs_authorization", "open the plugin to authorize it", 0, authorizationReason(r.message));
+            case LoadOutcome::NeedsAuthorization: return errorReply("needs_authorization",
+                    "open the plugin to authorize it", 0, authorizationReason(r.message));
+            case LoadOutcome::Denied: return errorReply("denied", r.message.empty() ?
+                    "the plugin's policy refuses this request" : r.message);
             case LoadOutcome::Busy: return errorReply("busy", "try again shortly");
             default: return errorReply("failed", r.message.empty() ? "load failed" : r.message);
         }
@@ -1226,66 +1507,75 @@ private:
         return m.empty() ? std::string() : std::string("other");
     }
 
-    // Order: bad_request, not_found, needs_authorization, unsaved, rate_limited, then the load. Only a request that reaches the load uses the throttle.
+    // Order: bad_request, not_found, needs_authorization, unsaved, rate_limited, then the callback, which alone knows
+    // about not_available, not_entitled and denied. Allowance is spent just before the callback and given back for
+    // `busy` and for any refusal, so only a load that happened counts (spec 3.2).
     std::string loadReply(const std::string& req, const CatalogConfig& cfg) {
         std::string id;
-        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id)) return errorReply("bad_request", "load needs an id of 1 to 512 bytes");
-        bool discard = false, async = false;
-        if (mini::readFlag(req, "discardEdits", discard) == mini::Presence::bad || mini::readFlag(req, "async", async) == mini::Presence::bad) {
-            return errorReply("bad_request", "discardEdits and async must be booleans");
+        if (mini::readText(req, "id", id) != mini::Presence::ok || !goodId(id))
+            return errorReply("bad_request", "load needs an id of 1 to 512 bytes");
+        bool discard = false, async = false, reveal = false;
+        if (mini::readFlag(req, "discardEdits", discard) == mini::Presence::bad ||
+                mini::readFlag(req, "async", async) == mini::Presence::bad ||
+            mini::readFlag(req, "reveal", reveal) == mini::Presence::bad) {
+            return errorReply("bad_request", "discardEdits, async and reveal must be booleans");
         }
         if (!snapshot(cfg)->index.count(id)) return errorReply("not_found", "no such id");
-
-        if (cfg.authorizationJson) {
-            const auto a = cfg.authorizationJson();
-            std::string state, reason;
-            if (mini::isJsonObject(a) && mini::getString(a, "state", state) && state == "needed") {
-                mini::getString(a, "reason", reason);
-                return errorReply("needs_authorization", "open the plugin to authorize it", 0, authorizationReason(reason));
-            }
-        }
+        if (auto err = authorizationCheck(cfg); !err.empty()) return err;
         if (cfg.current && !discard) {
-            CurrentSound c;
-            if (auto err = hop<CurrentSound>(cfg, cfg.current, c); !err.empty()) return err;
-            if (c.modified) return errorReply("unsaved", "loading would discard unsaved edits; retry with discardEdits:true");
+            CurrentPreset c;
+            if (auto err = hop<CurrentPreset>(cfg, cfg.current, c); !err.empty()) return err;
+            if (c.modified)
+                return errorReply("unsaved", "loading would discard unsaved edits; retry with discardEdits:true");
         }
-        if (const int wait = throttle_.tryUse()) return errorReply("rate_limited", "too many loads", wait);
+        if (const int wait = throttle_->tryUse()) return errorReply("rate_limited", "too many loads", wait);
 
         const auto fn = cfg.load;
-        const auto hopFn = cfg.runLoad;
-        const std::function<LoadOutcome()> job = [fn, id]() -> LoadOutcome {
-            try { return fn(id); } catch (...) { return LoadOutcome::failed("the callback threw"); }
+        const auto fnReveal = cfg.loadReveal;
+        const auto shared = shared_;
+        const int lockMs = waitMs(cfg);
+        const auto call = std::make_shared<LoadCall>();
+        const std::function<LoadOutcome()> job = [fn, fnReveal, id, reveal, shared, lockMs, call]() -> LoadOutcome {
+            return underLoadLock(shared, lockMs, [&] {
+                int waiting = 0;
+                if (!call->state.compare_exchange_strong(waiting, 1)) return LoadOutcome::busy();
+                const LoadOutcome r = fnReveal ? fnReveal(id, reveal) : fn(id);
+                if (r.kind == LoadOutcome::Busy) call->saidBusy = true;
+                return r;
+            });
         };
-        const std::function<LoadOutcome()> run = [hopFn, job] { return hopFn ? hopFn(job) : job(); };
-        if (cfg.supportsAsyncLoad && async) return startAsyncLoad(cfg, id, run);
-
-        std::unique_lock<std::timed_mutex> lock(shared_->loadMutex, std::defer_lock);
-        if (!lock.try_lock_for(std::chrono::milliseconds(waitMs(cfg)))) return errorReply("busy", "another load is in progress");
+        const auto hopFn = cfg.runLoad;
+        const auto throttle = throttle_;
+        const std::function<LoadOutcome()> run = [hopFn, job, call, throttle] {
+            const LoadOutcome r = hopFn ? hopFn(job) : job();
+            if (spentNothing(r, *call)) throttle->refund();
+            return r;
+        };
+        if (cfg.supportsAsyncLoad && async) return startAsyncLoad(id, run);
         return outcomeReply(run());
     }
 
-    std::string startAsyncLoad(const CatalogConfig& cfg, const std::string& id, const std::function<LoadOutcome()>& run) {
-        const int lockMs = waitMs(cfg);
+    std::string startAsyncLoad(const std::string& id, const std::function<LoadOutcome()>& run) {
         const auto shared = shared_;
         AsyncJob job;
         job.id = id;
         job.events = events;
-        job.run = [shared, run, lockMs]() -> LoadOutcome {
-            std::unique_lock<std::timed_mutex> lock(shared->loadMutex, std::defer_lock);
-            if (!lock.try_lock_for(std::chrono::milliseconds(lockMs))) return LoadOutcome::busy();
-            return run();
-        };
+        job.run = run;
 
         std::lock_guard<std::mutex> workerGuard(workerMutex_);
         {
             std::lock_guard<std::mutex> g(shared->m);
             if (shared->stop) return errorReply("unsupported", "the PresetRelay is switched off in this plugin");
-            if (shared->queue.size() + (shared->running ? 1 : 0) >= kMaxAsyncLoads) return errorReply("busy", "too many loads in progress");
+            if (shared->queue.size() + (shared->running ? 1 : 0) >= kMaxAsyncLoads) {
+                throttle_->refund();
+                return errorReply("busy", "too many loads in progress");
+            }
         }
         if (!worker_.joinable()) {
             try {
                 worker_ = std::thread([shared] { workerLoop(shared); });
             } catch (...) {
+                throttle_->refund();
                 return errorReply("failed", "could not start a thread for the load");
             }
         }
@@ -1315,7 +1605,8 @@ private:
                     job.events.post("{\"type\":\"loaded\",\"id\":\"" + jsonEscape(job.id) + "\"}");
                 } else {
                     const std::string prefix = "{\"ok\":false,\"error\":";
-                    job.events.post("{\"type\":\"loadFailed\",\"id\":\"" + jsonEscape(job.id) + "\",\"error\":" + outcomeReply(r).substr(prefix.size()));
+                    job.events.post("{\"type\":\"loadFailed\",\"id\":\"" + jsonEscape(job.id) + "\",\"error\":" +
+                            outcomeReply(r).substr(prefix.size()));
                 }
             } catch (...) {
             }
@@ -1330,7 +1621,7 @@ private:
     std::string name_, id_;
     std::atomic<Access> access_;
     std::atomic<bool> enabled_{true}, stopped_{false};
-    Throttle throttle_;
+    const std::shared_ptr<Throttle> throttle_;   // shared: a detached async worker can outlive the Catalog
     std::mutex configMutex_;
     mutable std::mutex cacheMutex_;
     mutable std::shared_ptr<const Snapshot> cache_;
@@ -1339,4 +1630,6 @@ private:
     std::thread worker_;
 };
 
+}  // namespace v1
 }  // namespace presetrelay
+#endif  // PRESETRELAY_CATALOG_H

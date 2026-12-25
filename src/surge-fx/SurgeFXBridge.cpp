@@ -1,5 +1,5 @@
 /*
- * PresetRelay handler for Surge XT Effects (spec https://github.com/brianpeat/PresetRelay): the effect reference.
+ * PresetRelay handler for Surge XT Effects (spec https://github.com/peatlabs/PresetRelay): the effect reference.
  *
  * Lists the effect presets (.srgfx files, factory and user) of every effect type and loads one by id, switching the effect type first
  * when the preset belongs to another effect. Built on presetrelay::Catalog, so the protocol itself is not in this file. GPL-3.0-or-later.
@@ -113,7 +113,7 @@ class RelayState : public std::enable_shared_from_this<RelayState>
         };
         c.current = [w] {
             auto s = w.lock();
-            return s ? s->currentSound() : presetrelay::CurrentSound{};
+            return s ? s->currentPreset() : presetrelay::CurrentPreset{};
         };
         // Changing the effect and writing its parameters belongs on the message thread; `busy` when it does not answer in time.
         c.runLoad = [](const std::function<LoadOutcome()> &job) {
@@ -323,9 +323,9 @@ class RelayState : public std::enable_shared_from_this<RelayState>
     // ---- current: the relay's own request runs on the message thread; the state marker calls it on the thread that saves state --------
     // Never waits on a lock a load holds. The id is the one catalog preset with the remembered name and effect type, nothing else: a
     // type changed by the host, a catalog not scanned yet or two presets with that name give no id.
-    presetrelay::CurrentSound currentSound()
+    presetrelay::CurrentPreset currentPreset()
     {
-        presetrelay::CurrentSound out;
+        presetrelay::CurrentPreset out;
         auto use = life.tryUse();
         if (!use)
             return out;
@@ -394,8 +394,8 @@ class RelayState : public std::enable_shared_from_this<RelayState>
   public:
     // The state marker (spec E.4) for the Audio Unit's saved state, "" for none. Any thread, no wait.
     std::string stateMarker() { return life.isAlive() && catalog ? catalog->stateMarkerJson() : std::string(); }
-    // The loaded sound's name (spec E.5) from the same snapshot as the marker, "" for none. Any thread, no wait.
-    std::string soundName() { return life.isAlive() && catalog ? catalog->currentSoundName() : std::string(); }
+    // The loaded preset's name (spec E.5) from the same snapshot as the marker, "" for none. Any thread, no wait.
+    std::string presetName() { return life.isAlive() && catalog ? catalog->currentPresetName() : std::string(); }
 
   private:
     SurgefxAudioProcessor &proc;
@@ -444,12 +444,12 @@ std::string SurgefxAudioProcessor::stateMarkerJson()
     }
 }
 
-std::string SurgefxAudioProcessor::currentSoundName()
+std::string SurgefxAudioProcessor::currentPresetName()
 {
     try
     {
         auto s = std::static_pointer_cast<RelayState>(presetRelayState);
-        return s ? s->soundName() : std::string();
+        return s ? s->presetName() : std::string();
     }
     catch (...)
     {

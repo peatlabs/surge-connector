@@ -1,5 +1,5 @@
 /*
- * PresetRelay CLAP extension for Surge XT (spec section 4.5, https://github.com/brianpeat/PresetRelay).
+ * PresetRelay CLAP extension for Surge XT (spec section 4.5, https://github.com/peatlabs/PresetRelay).
  *
  * clap-juce-extensions gets a small generic hook (patches/clap-juce-extensions-extension-hook.patch): a processor can return its own
  * plugin extension. The extension's callbacks receive only the clap_plugin_t, so a registry maps that pointer back to this processor.

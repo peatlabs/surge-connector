@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Objective-C++ glue for an AU wrapper: converts the CFPropertyList a host passes to and from the JSON a Handler uses.
-// Neither function throws or raises: input that is not a JSON-compatible dictionary gives "{}" (which a Handler answers with bad_request) or nullptr.
-#pragma once
+// Neither function throws or raises: input that is not a JSON-compatible dictionary gives "{}" (which a Handler answers
+// with bad_request) or nullptr.
+#ifndef PRESETRELAY_AU_H
+#define PRESETRELAY_AU_H
 #include <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #include <string>
 
 namespace presetrelay {
+// The version namespace keeps two plugins built with different helper versions from sharing (and mixing up) inline
+// symbols. Change it when a class layout or signature changes.
+inline namespace v1 {
 
 inline std::string cfToJson(CFPropertyListRef plist) {
     if (plist == nullptr) return "{}";
@@ -39,4 +44,6 @@ inline CFPropertyListRef markerToCF(const std::string& json) {
     return jsonToCF(json);
 }
 
+}  // namespace v1
 }  // namespace presetrelay
+#endif  // PRESETRELAY_AU_H

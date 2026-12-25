@@ -236,6 +236,7 @@ endif()
 
 target_compile_definitions(${PROJECT_NAME} PUBLIC
   $<IF:$<CONFIG:DEBUG>,BUILD_IS_DEBUG,BUILD_IS_RELEASE>=1
+  PRESETRELAY_JUCE_HOOK=1
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE

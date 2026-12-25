@@ -1,5 +1,5 @@
 /*
- * PresetRelay VST3 doorway for Surge XT (spec section 4.4, https://github.com/brianpeat/PresetRelay).
+ * PresetRelay VST3 doorway for Surge XT (spec section 4.4, https://github.com/peatlabs/PresetRelay).
  *
  * JUCE's VST3 wrapper lets a plugin answer extra interfaces on its edit controller through VST3ClientExtensions::queryIEditController,
  * so no JUCE change is needed. The same Handler that serves the Audio Unit property serves this interface. GPL-3.0-or-later.

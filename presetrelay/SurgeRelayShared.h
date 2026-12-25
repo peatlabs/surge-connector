@@ -56,7 +56,7 @@ inline int envPositive(const char *name, int fallback, int maxValue)
     return (end && *end == 0 && v >= 1 && v <= maxValue) ? static_cast<int>(v) : fallback;
 }
 
-// Short hex hash of a string, to keep ids unique when two sounds would get the same one.
+// Short hex hash of a string, to keep ids unique when two presets would get the same one.
 inline std::string shortHash(const std::string &s)
 {
     return presetrelay::revisionOf({s}).substr(0, 8);

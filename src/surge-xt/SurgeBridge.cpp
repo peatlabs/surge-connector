@@ -1,5 +1,5 @@
 /*
- * PresetRelay handler for Surge XT (spec https://github.com/brianpeat/PresetRelay).
+ * PresetRelay handler for Surge XT (spec https://github.com/peatlabs/PresetRelay).
  *
  * Lets a host list Surge's own patch library (factory, third party and user patches, with category, author and the user's
  * favorites) and load one by id, through the plugin itself. Built on presetrelay::Catalog, so the protocol is not in this file;
@@ -190,7 +190,7 @@ class RelayState : public std::enable_shared_from_this<RelayState>
         };
         c.current = [w] {
             auto s = w.lock();
-            return s ? s->currentSound() : presetrelay::CurrentSound{};
+            return s ? s->currentPreset() : presetrelay::CurrentPreset{};
         };
         // The patch is applied on the message thread (as setStateInformation is); `busy` when it does not answer in time.
         c.runLoad = [](const std::function<LoadOutcome()> &job) {
@@ -415,7 +415,7 @@ class RelayState : public std::enable_shared_from_this<RelayState>
             out->entries.push_back(std::move(e));
         }
         for (auto &e : out->entries)
-            if (idCount[e.id] > 1) // two sounds with one id (a name cut short, a clash): both get a suffix from the full path
+            if (idCount[e.id] > 1) // two presets with one id (a name cut short, a clash): both get a suffix from the full path
                 e.id += "#" + surgerelay::shortHash(e.file);
         presetrelay::Fnv rev;
         rev.add("surge-xt-relay-1");
@@ -480,7 +480,7 @@ class RelayState : public std::enable_shared_from_this<RelayState>
             surgerelay::addToReply(out, ",\"partial\":true");
     }
 
-    // ---- exportState (level 4): the patch's own state, without switching the loaded sound ------------------------------------------
+    // ---- exportState (level 4): the patch's own state, without switching the loaded preset ------------------------------------------
     std::string exportState(const std::string &req)
     {
         if (!presetrelay::atLeast(catalog->access(), presetrelay::Access::open))
@@ -574,11 +574,11 @@ class RelayState : public std::enable_shared_from_this<RelayState>
     }
 
     // ---- current: the relay's own request runs on the message thread; the state marker calls it on the thread that saves state --------
-    // Never waits on a lock a load holds. The id is the catalog sound whose file is the loaded patch's file, nothing else: a patch from
+    // Never waits on a lock a load holds. The id is the catalog preset whose file is the loaded patch's file, nothing else: a patch from
     // elsewhere, a catalog not scanned yet, or a load still in flight gives no id.
-    presetrelay::CurrentSound currentSound()
+    presetrelay::CurrentPreset currentPreset()
     {
-        presetrelay::CurrentSound out;
+        presetrelay::CurrentPreset out;
         auto use = life.tryUse();
         if (!use || !proc.surge || !settled())
             return out;
@@ -621,8 +621,8 @@ class RelayState : public std::enable_shared_from_this<RelayState>
   public:
     // The state marker (spec E.4) for the Audio Unit's saved state, "" for none. Any thread, no wait.
     std::string stateMarker() { return life.isAlive() && catalog ? catalog->stateMarkerJson() : std::string(); }
-    // The loaded sound's name (spec E.5) from the same snapshot as the marker, "" for none. Any thread, no wait.
-    std::string soundName() { return life.isAlive() && catalog ? catalog->currentSoundName() : std::string(); }
+    // The loaded preset's name (spec E.5) from the same snapshot as the marker, "" for none. Any thread, no wait.
+    std::string presetName() { return life.isAlive() && catalog ? catalog->currentPresetName() : std::string(); }
 
   private:
     void announce(const std::string &id)
@@ -693,12 +693,12 @@ std::string SurgeSynthProcessor::stateMarkerJson()
     }
 }
 
-std::string SurgeSynthProcessor::currentSoundName()
+std::string SurgeSynthProcessor::currentPresetName()
 {
     try
     {
         auto s = std::static_pointer_cast<RelayState>(presetRelayState);
-        return s ? s->soundName() : std::string();
+        return s ? s->presetName() : std::string();
     }
     catch (...)
     {
