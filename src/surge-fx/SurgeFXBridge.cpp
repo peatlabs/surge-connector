@@ -395,7 +395,7 @@ class RelayState : public std::enable_shared_from_this<RelayState>
     // The state marker (spec E.4) for the Audio Unit's saved state, "" for none. Any thread, no wait.
     std::string stateMarker() { return life.isAlive() && catalog ? catalog->stateMarkerJson() : std::string(); }
     // The loaded preset's name (spec E.5) from the same snapshot as the marker, "" for none. Any thread, no wait.
-    std::string presetName() { return life.isAlive() && catalog ? catalog->currentPresetName() : std::string(); }
+    std::string presetName() { return life.isAlive() && catalog ? catalog->relayPresetName() : std::string(); }
 
   private:
     SurgefxAudioProcessor &proc;
@@ -444,7 +444,7 @@ std::string SurgefxAudioProcessor::stateMarkerJson()
     }
 }
 
-std::string SurgefxAudioProcessor::currentPresetName()
+std::string SurgefxAudioProcessor::relayPresetName()
 {
     try
     {

@@ -474,7 +474,7 @@ class SurgeSynthProcessor : public juce::AudioProcessor,
     // The Audio Unit state marker (PresetRelay spec E.4): called from the host's state-save path, so it never blocks or throws.
     std::string stateMarkerJson() override;
     // The loaded catalog preset's name for the Audio Unit's current preset (spec E.5); the program list is untouched.
-    std::string currentPresetName() override;
+    std::string relayPresetName() override;
     std::shared_ptr<void> presetRelayState;
 
     std::unique_ptr<SurgeSynthesizer> surge;

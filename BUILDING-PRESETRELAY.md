@@ -29,10 +29,10 @@ Audio Unit (property, needs the JUCE patch), VST3 (`SurgeBridgeVST3.cpp`, no JUC
 
 ## Preset name
 Both Audio Units also report the loaded catalog preset's name through the ordinary current preset (PresetRelay spec, Appendix E.5), so a host
-that cannot ask `current` still sees it. The JUCE patch sets the wrapper's current preset (number -1, the name) from `Handler::currentPresetName()`
+that cannot ask `current` still sees it. The JUCE patch sets the wrapper's current preset (number -1, the name) from `Handler::relayPresetName()`
 on a state save and on a read of `kAudioUnitProperty_PresentPreset`; the name is also the `name` key of the saved state dictionary.
 
-- **Source:** `Catalog::currentPresetName()`, from the same snapshot as the state marker (`stateMarkerJson`): the catalog name of the loaded
+- **Source:** `Catalog::relayPresetName()`, from the same snapshot as the state marker (`stateMarkerJson`): the catalog name of the loaded
   preset, display text only, at most 128 bytes of UTF-8. No new tracking, no change to Surge's GUI.
 - **Empty:** under the same conditions as the marker (not a catalog preset, catalog not built, a load queued or running, ambiguous effect
   preset, access level or `c.current` unset). The wrapper then keeps JUCE's own value (`Untitled`). The name stays after an edit; the marker's `modified` says so.
